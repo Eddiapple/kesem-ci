@@ -1,0 +1,50 @@
+# Launch checks (before going live, and any time on request): walks EVERY page of a site and everything the pages point
+# to (tools/launch/). Reads public pages only, like a visitor. Nothing is shown here: the full report is always
+# attached ENCRYPTED (only the owner's computer has the key: node tools/ci.mjs log <run id>).
+name: Launch checks
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "site address"
+        required: true
+        default: https://kesem-test.web.app
+      ref:
+        description: "branch of the check tools"
+        required: true
+        default: main
+permissions:
+  contents: read
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Crawl every page
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          node tools/launch/crawl.mjs "$SITE" --concurrency 16 >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "nothing broken" || { echo "problems found — see the encrypted report"; touch "$RUNNER_TEMP/failed"; }
+          cat project-files/reports/launch/*.md >>"$RUNNER_TEMP/log.txt" 2>/dev/null || true
+      - name: Encrypted report (always)
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: log.enc
+          retention-days: 7
+      - name: Result
+        run: test ! -f "$RUNNER_TEMP/failed"
