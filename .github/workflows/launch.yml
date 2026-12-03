@@ -13,10 +13,15 @@ on:
         description: "branch of the check tools"
         required: true
         default: main
+      mode:
+        description: "crawl = every page · load = 500 visitors at once from 5 machines"
+        required: true
+        default: crawl
 permissions:
   contents: read
 jobs:
   crawl:
+    if: inputs.mode != 'load'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -44,6 +49,46 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: report
+          path: log.enc
+          retention-days: 7
+      - name: Result
+        run: test ! -f "$RUNNER_TEMP/failed"
+
+  # 5 machines side by side (5 visitor addresses, like real traffic): 100 visitors each on pages + 300 searches and
+  # 300 AI-store searches a minute each, for 2 minutes. Read-only. ≈ 10 build minutes and ≈ 2 GB of site traffic a run.
+  load:
+    if: inputs.mode == 'load'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load
+        env:
+          SITE: ${{ inputs.site }}
+          N: ${{ matrix.runner }}
+        run: |
+          node tools/launch/load.mjs "$SITE" --users 100 --seconds 120 --api-rpm 300 --runner "$N" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "within the line" || { echo "over the line - see the encrypted report"; touch "$RUNNER_TEMP/failed"; }
+      - name: Encrypted report (always)
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ matrix.runner }}
           path: log.enc
           retention-days: 7
       - name: Result
