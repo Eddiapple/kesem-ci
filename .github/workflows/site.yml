@@ -165,7 +165,7 @@ jobs:
 
   health:
     needs: build
-    if: needs.build.result == 'success' && (inputs.ref || 'main') == 'main'
+    if: always() && needs.build.result == 'success' && (inputs.ref || 'main') == 'main'
     uses: ./.github/workflows/health.yml
     with:
       wait: true
