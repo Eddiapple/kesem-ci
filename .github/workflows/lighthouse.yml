@@ -1,0 +1,50 @@
+# Speed / accessibility / SEO check (Google Lighthouse, phone) on GitHub's own steady machines — the owner's PC is too
+# busy for fair numbers. Run it by hand (Actions → "Lighthouse check" → Run workflow) with any address of the test site
+# or a branch preview; it checks the home, a category, a product and a search page, 3 times each, and writes the
+# middle score of each page into the run's summary. Nothing is changed anywhere — it only reads public pages.
+name: Lighthouse check
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "Site address (no slash at the end)"
+        required: true
+        default: "https://kesem-test.web.app"
+permissions:
+  contents: read
+jobs:
+  lighthouse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Lighthouse (mobile, 3 runs per page)
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          case "$SITE" in https://kesem-test.web.app|https://kesem-test--*.web.app|https://kesem-live.web.app) ;; *) echo "Only the store's own sites"; exit 1;; esac
+          npm i -g lighthouse@12 >/dev/null 2>&1
+          echo "| Page | Speed | Accessibility | Best practices | SEO | LCP | TBT | CLS |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for page in "/he/" "/he/c/dogs/food/" "/he/p/demo-advance-maxi-adult-chicken-rice-14kg/" "/he/search/?q=dog"; do
+            for i in 1 2 3; do
+              lighthouse "$SITE$page" --form-factor=mobile --quiet --chrome-flags="--headless=new --no-sandbox" --output=json --output-path="r$i.json" || true
+            done
+            node -e '
+              const fs = require("fs");
+              const rs = [1, 2, 3].map((i) => { try { return JSON.parse(fs.readFileSync(`r${i}.json`, "utf8")); } catch { return null; } }).filter((r) => r && !r.runtimeError);
+              if (!rs.length) { console.log(`| ${process.argv[1]} | failed |`); process.exit(0); }
+              const s = (r, k) => Math.round(r.categories[k].score * 100);
+              rs.sort((a, b) => s(a, "performance") - s(b, "performance"));
+              const m = rs[Math.floor(rs.length / 2)], a = m.audits;
+              const line = `| ${process.argv[1]} | ${s(m, "performance")} | ${s(m, "accessibility")} | ${s(m, "best-practices")} | ${s(m, "seo")} | ${a["largest-contentful-paint"].displayValue} | ${a["total-blocking-time"].displayValue} | ${a["cumulative-layout-shift"].displayValue} |`;
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + "\n"); console.log(line);
+              const fails = Object.values(m.categories).flatMap((c) => c.auditRefs.map((r) => a[r.id])).filter((x) => x && x.score !== null && x.score < 0.9 && !["informative", "notApplicable", "manual"].includes(x.scoreDisplayMode));
+              console.log("   needs work:", [...new Set(fails.map((x) => x.id + (x.displayValue ? " (" + x.displayValue + ")" : "")))].join(" · "));
+              // where the time of the largest content goes (waiting for the page, waiting to start the image, downloading it, drawing it)
+              const br = a["lcp-breakdown-insight"]?.details?.items?.[0]?.items ?? a["largest-contentful-paint-element"]?.details?.items?.[1]?.items ?? [];
+              console.log("   LCP parts:", br.map((x) => (x.label ?? x.phase ?? x.subpart) + " " + Math.round(x.duration ?? x.timing ?? 0) + "ms").join(" · "));
+              console.log("   LCP element:", JSON.stringify(a["largest-contentful-paint-element"]?.details?.items?.[0]?.items?.[0]?.node?.snippet ?? "").slice(0, 160));
+            ' "$page"
+          done

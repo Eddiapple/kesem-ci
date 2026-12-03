@@ -1,0 +1,47 @@
+# Twice a day, and right after every update of the test site: checks that the running site, the AI-chat store and the
+# "connect your AI" sign-in all work. Reads public pages only. Details are never shown here; a failure turns the run red
+# (GitHub emails the owner) and the full log is attached ENCRYPTED.
+name: Health
+on:
+  schedule:
+    - cron: "15 5,17 * * *"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      wait:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Give a new version a minute to reach every server
+        if: inputs.wait
+        run: sleep 60
+      - name: Check the test site
+        run: |
+          node security/health-check.mjs https://kesem-test.web.app >>"$RUNNER_TEMP/log.txt" 2>&1
+          echo "all checks passed"
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-log
+          path: log.enc
+          retention-days: 3
