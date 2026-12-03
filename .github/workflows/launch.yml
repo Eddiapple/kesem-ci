@@ -126,8 +126,9 @@ jobs:
         run: |
           L="$RUNNER_TEMP/log.txt"
           npm install -g firebase-tools@15 >>"$L" 2>&1
-          (cd mcp && npm ci) >>"$L" 2>&1
-          (cd notify && npm ci) >>"$L" 2>&1
+          # the language files the servers read (a real upload copies them itself)
+          (cd mcp && npm ci && npm run copy-languages) >>"$L" 2>&1
+          (cd notify && npm ci && npm run copy-languages) >>"$L" 2>&1
           (cd web && npm i --no-save playwright@1 && npx playwright install --with-deps chromium) >>"$L" 2>&1
           printf 'SITE_URL=http://127.0.0.1:5000\n' > mcp/.env.local
           printf 'SITE_URL=http://127.0.0.1:5000\n' > notify/.env.local
