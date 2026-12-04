@@ -14,7 +14,7 @@ on:
         required: true
         default: main
       mode:
-        description: "crawl = every page · load = 500 visitors at once from 5 machines · e2e = a browser buys end to end (local copy)"
+        description: "crawl = every page · load = 500 visitors at once from 5 machines · e2e = a browser buys end to end + every form (local copy) · pages = every kind of page in a real browser, phone + desktop"
         required: true
         default: crawl
 permissions:
@@ -133,16 +133,21 @@ jobs:
           printf 'SITE_URL=http://127.0.0.1:5000\n' > mcp/.env.local
           printf 'SITE_URL=http://127.0.0.1:5000\n' > notify/.env.local
           printf 'GROQ_API_KEY=none\n' > mcp/.secret.local
-          printf 'SMTP_URL=json\nOWNER_EMAIL=none\n' > notify/.secret.local
-      - name: The journey
+          # emails are only printed (SMTP_URL=json), never sent; the owner's address is a placeholder so the owner's
+          # emails (contact, return) are printed too
+          printf 'SMTP_URL=json\nOWNER_EMAIL=owner@example.com\n' > notify/.secret.local
+      - name: The journey and every form
         run: |
           L="$RUNNER_TEMP/log.txt"
-          firebase emulators:exec --only hosting,functions,firestore,auth --project kesem-test "node tools/launch/journey.mjs http://127.0.0.1:5000" >"$RUNNER_TEMP/journey.txt" 2>&1 && ok=1
+          # the journey at 127.0.0.1, the forms at "localhost" (the email server's address rules, like the real sites)
+          firebase emulators:exec --only hosting,functions,firestore,auth --project kesem-test 'node tools/launch/journey.mjs http://127.0.0.1:5000; j=$?; node tools/launch/forms.mjs http://localhost:5000; exit $(( j | $? ))' >"$RUNNER_TEMP/journey.txt" 2>&1 && ok=1
           cat "$RUNNER_TEMP/journey.txt" >>"$L"
-          # the order confirmation email was "sent" (printed, never sent, on the local copy)
-          if grep -q '"template":"order"' "$RUNNER_TEMP/journey.txt"; then echo "✔ order confirmation email" | tee -a "$L"; else echo "✖ no order confirmation email" | tee -a "$L"; ok=; fi
-          [ -n "$ok" ] || { echo "journey failed - see the encrypted report"; exit 1; }
-          echo "the whole purchase works"
+          # each email was "sent" (printed, never sent, on the local copy)
+          for t in order return-owner contact-owner contact-ack welcome reset; do
+            if grep -q "\"template\":\"$t\"" "$RUNNER_TEMP/journey.txt"; then echo "✔ email: $t" | tee -a "$L"; else echo "✖ no email: $t" | tee -a "$L"; ok=; fi
+          done
+          [ -n "$ok" ] || { echo "journey or forms failed - see the encrypted report"; exit 1; }
+          echo "the whole purchase and every form work"
       - name: Encrypted report + screenshots (always)
         if: always()
         env:
@@ -160,3 +165,40 @@ jobs:
             log.enc
             shots.enc
           retention-days: 7
+
+  # Every kind of page (≈30) × 4 languages × phone + desktop in a real browser, like a first-time visitor: no script
+  # errors, no failed requests, one H1, nothing wider than the phone. Read-only. ≈ 15 build minutes a run.
+  pages:
+    if: inputs.mode == 'pages'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Browser
+        run: (cd web && npm i --no-save playwright@1 && npx playwright install --with-deps chromium) >>"$RUNNER_TEMP/log.txt" 2>&1
+      - name: Every kind of page
+        env:
+          SITE: ${{ inputs.site }}
+        run: |
+          node tools/launch/pages.mjs "$SITE" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "nothing broken" || { echo "problems found - see the encrypted report"; touch "$RUNNER_TEMP/failed"; }
+      - name: Encrypted report (always)
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: log.enc
+          retention-days: 7
+      - name: Result
+        run: test ! -f "$RUNNER_TEMP/failed"
