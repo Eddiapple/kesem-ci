@@ -39,16 +39,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - id: cmp
         working-directory: web
         run: |
           L="$RUNNER_TEMP/log.txt"
+          # the banner and community-photo pulls shrink images (sharp) — without the packages this check always failed
+          npm ci --no-audit --no-fund >>"$L" 2>&1
           for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/$s.mjs" >>"$L" 2>&1; done
           data=$(node scripts/after-build/data-version.mjs --print)
           code=$(git rev-parse HEAD)
           site_data=$(curl -fsS --max-time 10 "https://kesem-test.web.app/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
           site_code=$(curl -fsS --max-time 10 "https://kesem-test.web.app/build.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
           if [ "$data" != "$site_data" ] || [ "$code" != "$site_code" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; echo "something new"; else echo "changed=false" >> "$GITHUB_OUTPUT"; echo "nothing new"; fi
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log
+          path: log.enc
+          retention-days: 3
 
   # a public repository's timed runs stop after 60 quiet days — this keeps them on
   keepalive:
