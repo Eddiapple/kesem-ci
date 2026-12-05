@@ -129,7 +129,7 @@ jobs:
           # the language files the servers read (a real upload copies them itself)
           (cd mcp && npm ci && npm run copy-languages) >>"$L" 2>&1
           (cd notify && npm ci && npm run copy-languages) >>"$L" 2>&1
-          (cd web && npm i --no-save playwright@1 && npx playwright install --with-deps chromium) >>"$L" 2>&1
+          (cd web && npm i --no-save playwright@1 axe-core@4 && npx playwright install --with-deps chromium) >>"$L" 2>&1
           printf 'SITE_URL=http://127.0.0.1:5000\n' > mcp/.env.local
           printf 'SITE_URL=http://127.0.0.1:5000\n' > notify/.env.local
           printf 'GROQ_API_KEY=none\n' > mcp/.secret.local
@@ -183,7 +183,7 @@ jobs:
         with:
           node-version: 22
       - name: Browser
-        run: (cd web && npm i --no-save playwright@1 && npx playwright install --with-deps chromium) >>"$RUNNER_TEMP/log.txt" 2>&1
+        run: (cd web && npm i --no-save playwright@1 axe-core@4 && npx playwright install --with-deps chromium) >>"$RUNNER_TEMP/log.txt" 2>&1
       - name: Every kind of page
         env:
           SITE: ${{ inputs.site }}

@@ -185,3 +185,39 @@ jobs:
     with:
       wait: true
     secrets: inherit
+
+  # every test-site update: every kind of page × 4 languages × phone + desktop in a real browser — accessibility
+  # (Israeli standard SI 5568 AA, axe-core), keyboard-only windows, script errors, one H1, nothing wider than the phone.
+  # Read-only. ≈ 8 build minutes (public repository: free). A failure turns the run red and leaves an encrypted report.
+  access:
+    needs: build
+    if: always() && needs.build.result == 'success' && (inputs.ref || 'main') == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Browser
+        run: (cd web && npm i --no-save --no-audit --no-fund playwright@1 axe-core@4 && npx playwright install --with-deps chromium) >>"$RUNNER_TEMP/log.txt" 2>&1
+      - name: Every kind of page + keyboard + accessibility
+        run: |
+          sleep 60 # the new version reaches the CDN
+          node tools/launch/pages.mjs https://kesem-test.web.app >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "accessible, nothing broken" || { echo "problems found - see the encrypted report"; exit 1; }
+      - name: Encrypted report (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: access-log
+          path: log.enc
+          retention-days: 3
