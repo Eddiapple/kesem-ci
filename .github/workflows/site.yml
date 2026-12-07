@@ -47,7 +47,7 @@ jobs:
           L="$RUNNER_TEMP/log.txt"
           # the banner and community-photo pulls shrink images (sharp) — without the packages this check always failed
           npm ci --no-audit --no-fund >>"$L" 2>&1
-          for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/$s.mjs" >>"$L" 2>&1; done
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do f="scripts/pull/$s.mjs"; [ -f "$f" ] || f="scripts/$s.mjs"; node "$f" >>"$L" 2>&1; done
           data=$(node scripts/after-build/data-version.mjs --print)
           code=$(git rev-parse HEAD)
           site_data=$(curl -fsS --max-time 10 "https://kesem-test.web.app/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
