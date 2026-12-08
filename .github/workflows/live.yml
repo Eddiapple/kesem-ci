@@ -1,0 +1,90 @@
+# Upload the site to the LIVE store (kesem-live) — real customers. ONLY when the owner said "להעלות לאמיתי".
+# Locked three ways, so it can never run by mistake:
+#  1. it starts only by hand (no schedule, no automatic trigger), only from main;
+#  2. the person starting it must type the exact words "owner-approved";
+#  3. it needs its own upload key (secret FIREBASE_SA_LIVE). That key does not exist until the owner approves it on
+#     launch day (project-files/reports/launch/live-setup.md) — until then every run stops at the first step.
+# The build is the live one: no sample products, data from the live database, visible to Google; scripts/after-build/
+# live-ready.mjs stops the upload if anything still points to the test site.
+# Like site.yml: the code is NOT in this repository; nothing the build prints is shown; a failed log is encrypted.
+#   start: node tools/ci.mjs live [address] --yes   (address = the real domain once chosen; default kesem-live.web.app)
+name: Live site (owner only)
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "the live store's address (the real domain once chosen)"
+        required: true
+        default: https://kesem-live.web.app
+      confirm:
+        description: 'type exactly: owner-approved'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: live-site
+  cancel-in-progress: false
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: The owner approved, and the live upload key exists
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          URL: ${{ inputs.url }}
+          SA: ${{ secrets.FIREBASE_SA_LIVE }}
+        run: |
+          [ "$CONFIRM" = "owner-approved" ] || { echo "Not approved: the live store is uploaded only after the owner says so"; exit 1; }
+          [ -n "$SA" ] || { echo "The live upload key (FIREBASE_SA_LIVE) is not set up yet: launch-day step, owner's approval"; exit 1; }
+          echo "$URL" | grep -Eq '^https://[a-z0-9.-]+$' || { echo "Not an address: $URL"; exit 1; }
+          case "$URL" in *kesem-test*|*example.*|*localhost*) echo "Not the live address: $URL"; exit 1;; esac
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Lessons guard self-test
+        run: node tools/guard/guard-test.mjs >>"$RUNNER_TEMP/log.txt" 2>&1
+      - name: Install
+        working-directory: web
+        run: npm ci >>"$RUNNER_TEMP/log.txt" 2>&1
+      # the full build, the live way; live-ready.mjs at its end fails the run if anything of the test site is left
+      - name: Build (live)
+        working-directory: web
+        env:
+          NEXT_PUBLIC_SITE_ENV: live
+          NEXT_PUBLIC_SITE_URL: ${{ inputs.url }}
+        run: |
+          npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
+          git rev-parse HEAD > out/build.txt
+          echo "built: $(find out -name '*.html' | wc -l) pages"
+      - name: Upload (live hosting)
+        env:
+          SA: ${{ secrets.FIREBASE_SA_LIVE }}
+        run: |
+          echo "$SA" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx -y firebase-tools@15 deploy --only hosting --project kesem-live --non-interactive >>"$RUNNER_TEMP/log.txt" 2>&1 && ok=1
+          rm -f "$RUNNER_TEMP/sa.json"
+          [ -n "$ok" ] || exit 1
+          echo "### Uploaded to the live store" >> "$GITHUB_STEP_SUMMARY"
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: '[ -f "$RUNNER_TEMP/log.txt" ] && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY'
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log
+          path: log.enc
+          retention-days: 3
+          if-no-files-found: ignore
