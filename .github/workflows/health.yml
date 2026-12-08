@@ -16,7 +16,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +34,13 @@ jobs:
         run: |
           node security/health-check.mjs https://kesem-test.web.app >>"$RUNNER_TEMP/log.txt" 2>&1
           echo "all checks passed"
+      # the same price on the site and in the AI chats (every 10th product, every size) — round 11 of 08.12.2026
+      - name: Same prices on the site and in the AI chats
+        run: |
+          [ -f mcp/scripts/parity-check.mjs ] || { echo "not on main yet"; exit 0; }
+          cd mcp && npm ci --omit=dev >>"$RUNNER_TEMP/log.txt" 2>&1
+          node scripts/parity-check.mjs https://kesem-test.web.app https://europe-west1-kesem-test.cloudfunctions.net/mcp --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
+          echo "prices match"
       - name: Encrypted log (failure only)
         if: failure()
         env:
