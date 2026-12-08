@@ -80,7 +80,8 @@ jobs:
         if: failure()
         env:
           LOG_KEY: ${{ secrets.LOG_KEY }}
-        run: '[ -f "$RUNNER_TEMP/log.txt" ] && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY'
+        run: |
+          if [ -f "$RUNNER_TEMP/log.txt" ]; then openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY; fi
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
