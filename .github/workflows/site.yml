@@ -169,7 +169,7 @@ jobs:
           npm install -g firebase-tools@15 >>"$L" 2>&1
           (cd security && npm ci && npm test) >>"$L" 2>&1
           (cd mcp && npm ci && npm test && npm run test:db && npm run test:checkout && npm run test:live && npm run test:privacy --if-present) >>"$L" 2>&1
-          (cd notify && npm ci && npm test && npm run test:db && npm run test:newsletter --if-present && npm run test:cancel --if-present) >>"$L" 2>&1
+          (cd notify && npm ci && npm test && npm run test:db && npm run test:newsletter --if-present && npm run test:cancel --if-present && npm run test:rebuild --if-present) >>"$L" 2>&1
           echo "all tests passed"
       - name: Encrypted log (failure only)
         if: failure()

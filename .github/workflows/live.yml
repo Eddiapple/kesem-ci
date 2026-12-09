@@ -1,7 +1,8 @@
 # Upload the site to the LIVE store (kesem-live) — real customers. Two ways it starts:
 #  A. BY HAND (a new version of the site): only after the owner said "להעלות לאמיתי" — the person starting it must type
 #     "owner-approved"; builds main.
-#  B. ON ITS OWN, every 30 minutes (night: every hour) — owner, 09.12.2026: "כן, שיתעדכן לבד". It rebuilds ONLY when the
+#  B. ON ITS OWN — started by the store's server right after a dashboard change (notify/src/rebuild.js, confirm
+#     "auto-data"; GitHub's own timer below runs only every few hours, so it is just a fallback), every 30 minutes (night: every hour) — owner, 09.12.2026: "כן, שיתעדכן לבד". It rebuilds ONLY when the
 #     owner changed something in the management dashboard (prices, stock, banners, deals, reviews…), and it rebuilds the
 #     SAME code version that is live now (build.txt on the live site) — a new code version still goes live only by A.
 #     So the product page never shows a different price than the cart and the AI chat for long.
@@ -21,7 +22,7 @@ on:
         required: true
         default: https://kesem-live.web.app
       confirm:
-        description: 'type exactly: owner-approved'
+        description: 'type exactly: owner-approved (a new version) — the store server sends auto-data (data only)'
         required: true
   schedule:
     - cron: "15,45 4-21 * * *"
@@ -36,7 +37,7 @@ env:
 jobs:
   # B: did the owner change anything in the dashboard since the live site was built? (reads public data; seconds)
   check:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.confirm == 'auto-data'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -92,21 +93,20 @@ jobs:
 
   upload:
     needs: check
-    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.check.outputs.changed == 'true')
+    if: always() && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.confirm == 'owner-approved') || needs.check.outputs.changed == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       URL: ${{ github.event_name == 'workflow_dispatch' && inputs.url || vars.LIVE_URL || 'https://kesem-live.web.app' }}
-      REF: ${{ github.event_name == 'workflow_dispatch' && 'main' || needs.check.outputs.ref }}
+      REF: ${{ inputs.confirm == 'owner-approved' && 'main' || needs.check.outputs.ref }}
     steps:
       - name: The owner approved, and the live upload key exists
         env:
           CONFIRM: ${{ inputs.confirm }}
           SA: ${{ secrets.FIREBASE_SA_LIVE }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            [ "$CONFIRM" = "owner-approved" ] || { echo "Not approved: a new version goes live only after the owner says so"; exit 1; }
-          fi
+          # a NEW version (main) only with the owner's words; "auto-data" / the timer rebuild the live version (REF = its build.txt)
+          if [ "$REF" = "main" ] && [ "$CONFIRM" != "owner-approved" ]; then echo "Not approved: a new version goes live only after the owner says so"; exit 1; fi
           [ -n "$SA" ] || { echo "The live upload key (FIREBASE_SA_LIVE) is not set up yet: launch-day step, owner's approval"; exit 1; }
           echo "$URL" | grep -Eq '^https://[a-z0-9.-]+$' || { echo "Not an address: $URL"; exit 1; }
           case "$URL" in *kesem-test*|*example.*|*localhost*) echo "Not the live address: $URL"; exit 1;; esac
