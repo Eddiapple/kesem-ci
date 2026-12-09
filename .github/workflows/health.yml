@@ -39,7 +39,7 @@ jobs:
         run: |
           [ -f mcp/scripts/live/parity-check.mjs ] || { echo "not on main yet"; exit 0; }
           cd mcp && npm ci --omit=dev >>"$RUNNER_TEMP/log.txt" 2>&1
-          node scripts/live/parity-check.mjs https://kesem-test.web.app https://europe-west1-kesem-test.cloudfunctions.net/mcp --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
+          node scripts/live/parity-check.mjs https://kesem-test.web.app https://me-west1-kesem-test.cloudfunctions.net/mcp --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
           echo "prices match"
       - name: Encrypted log (failure only)
         if: failure()
