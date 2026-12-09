@@ -76,7 +76,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for w in site.yml health.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$w/enable" >/dev/null 2>&1 || true; done
+          for w in site.yml health.yml live.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$w/enable" >/dev/null 2>&1 || true; done
 
   build:
     needs: check

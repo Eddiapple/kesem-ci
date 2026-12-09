@@ -1,13 +1,17 @@
-# Upload the site to the LIVE store (kesem-live) — real customers. ONLY when the owner said "להעלות לאמיתי".
-# Locked three ways, so it can never run by mistake:
-#  1. it starts only by hand (no schedule, no automatic trigger), only from main;
-#  2. the person starting it must type the exact words "owner-approved";
-#  3. it needs its own upload key (secret FIREBASE_SA_LIVE). That key does not exist until the owner approves it on
-#     launch day (project-files/reports/launch/live-setup.md) — until then every run stops at the first step.
+# Upload the site to the LIVE store (kesem-live) — real customers. Two ways it starts:
+#  A. BY HAND (a new version of the site): only after the owner said "להעלות לאמיתי" — the person starting it must type
+#     "owner-approved"; builds main.
+#  B. ON ITS OWN, every 30 minutes (night: every hour) — owner, 09.12.2026: "כן, שיתעדכן לבד". It rebuilds ONLY when the
+#     owner changed something in the management dashboard (prices, stock, banners, deals, reviews…), and it rebuilds the
+#     SAME code version that is live now (build.txt on the live site) — a new code version still goes live only by A.
+#     So the product page never shows a different price than the cart and the AI chat for long.
+# Both need the live upload key (secret FIREBASE_SA_LIVE). Until the owner approves it on launch day, B simply does
+# nothing (no failure every 30 minutes) and A stops at the first step. B also waits until the live site was uploaded once.
 # The build is the live one: no sample products, data from the live database, visible to Google; scripts/after-build/
 # live-ready.mjs stops the upload if anything still points to the test site.
 # Like site.yml: the code is NOT in this repository; nothing the build prints is shown; a failed log is encrypted.
-#   start: node tools/ci.mjs live [address] --yes   (address = the real domain once chosen; default kesem-live.web.app)
+#   A: node tools/ci.mjs live [address] --yes   (address = the real domain once chosen; default kesem-live.web.app)
+#   B's address: the repository variable LIVE_URL (set it when the domain is chosen), else kesem-live.web.app
 name: Live site (owner only)
 on:
   workflow_dispatch:
@@ -19,34 +23,101 @@ on:
       confirm:
         description: 'type exactly: owner-approved'
         required: true
+  schedule:
+    - cron: "15,45 4-21 * * *"
+    - cron: "15 22,23,0,1,2,3 * * *"
 permissions:
   contents: read
 concurrency:
   group: live-site
   cancel-in-progress: false
+env:
+  AUTO_URL: ${{ vars.LIVE_URL || 'https://kesem-live.web.app' }}
 jobs:
+  # B: did the owner change anything in the dashboard since the live site was built? (reads public data; seconds)
+  check:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.cmp.outputs.changed }}
+      ref: ${{ steps.ready.outputs.ref }}
+    steps:
+      - id: ready
+        env:
+          SA: ${{ secrets.FIREBASE_SA_LIVE }}
+        run: |
+          [ -n "$SA" ] || { echo "No live upload key yet (launch day) — nothing to do"; exit 0; }
+          ref=$(curl -fsS --max-time 10 "$AUTO_URL/build.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          echo "$ref" | grep -Eq '^[0-9a-f]{40}$' || { echo "The live site was not uploaded yet — nothing to do"; exit 0; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - if: steps.ready.outputs.ref != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: ${{ steps.ready.outputs.ref }}
+          persist-credentials: false
+      - if: steps.ready.outputs.ref != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - id: cmp
+        if: steps.ready.outputs.ref != ''
+        working-directory: web
+        env:
+          NEXT_PUBLIC_SITE_ENV: live
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          npm ci --no-audit --no-fund >>"$L" 2>&1
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do f="scripts/pull/$s.mjs"; [ -f "$f" ] || f="scripts/$s.mjs"; node "$f" >>"$L" 2>&1; done
+          data=$(node scripts/after-build/data-version.mjs --print)
+          site_data=$(curl -fsS --max-time 10 "$AUTO_URL/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          if [ "$data" != "$site_data" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; echo "dashboard changed"; else echo "changed=false" >> "$GITHUB_OUTPUT"; echo "nothing new"; fi
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: |
+          if [ -f "$RUNNER_TEMP/log.txt" ]; then openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY; fi
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log
+          path: log.enc
+          retention-days: 3
+          if-no-files-found: ignore
+
   upload:
-    if: github.ref == 'refs/heads/main'
+    needs: check
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || needs.check.outputs.changed == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      URL: ${{ github.event_name == 'workflow_dispatch' && inputs.url || vars.LIVE_URL || 'https://kesem-live.web.app' }}
+      REF: ${{ github.event_name == 'workflow_dispatch' && 'main' || needs.check.outputs.ref }}
     steps:
       - name: The owner approved, and the live upload key exists
         env:
           CONFIRM: ${{ inputs.confirm }}
-          URL: ${{ inputs.url }}
           SA: ${{ secrets.FIREBASE_SA_LIVE }}
         run: |
-          [ "$CONFIRM" = "owner-approved" ] || { echo "Not approved: the live store is uploaded only after the owner says so"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            [ "$CONFIRM" = "owner-approved" ] || { echo "Not approved: a new version goes live only after the owner says so"; exit 1; }
+          fi
           [ -n "$SA" ] || { echo "The live upload key (FIREBASE_SA_LIVE) is not set up yet: launch-day step, owner's approval"; exit 1; }
           echo "$URL" | grep -Eq '^https://[a-z0-9.-]+$' || { echo "Not an address: $URL"; exit 1; }
           case "$URL" in *kesem-test*|*example.*|*localhost*) echo "Not the live address: $URL"; exit 1;; esac
+          echo "$REF" | grep -Eq '^(main|[0-9a-f]{40})$' || { echo "Not a version: $REF"; exit 1; }
       - name: Make room
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.PRIVATE_REPO }}
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-          ref: main
+          ref: ${{ env.REF }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -61,7 +132,7 @@ jobs:
         working-directory: web
         env:
           NEXT_PUBLIC_SITE_ENV: live
-          NEXT_PUBLIC_SITE_URL: ${{ inputs.url }}
+          NEXT_PUBLIC_SITE_URL: ${{ env.URL }}
         run: |
           npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
           git rev-parse HEAD > out/build.txt
@@ -75,7 +146,7 @@ jobs:
           npx -y firebase-tools@15 deploy --only hosting --project kesem-live --non-interactive >>"$RUNNER_TEMP/log.txt" 2>&1 && ok=1
           rm -f "$RUNNER_TEMP/sa.json"
           [ -n "$ok" ] || exit 1
-          echo "### Uploaded to the live store" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Uploaded to the live store ($GITHUB_EVENT_NAME)" >> "$GITHUB_STEP_SUMMARY"
       - name: Encrypted log (failure only)
         if: failure()
         env:
