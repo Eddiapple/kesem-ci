@@ -1,0 +1,112 @@
+# PetDeal's demo site (its own Firebase project petdeal-test) — the same way as the test site (site.yml), for ONE store:
+# the code is fetched with the read-only key, built with STORE=petdeal and uploaded to petdeal-test's hosting only
+# (its own deployer key, FIREBASE_SA_PETDEAL: hosting only — never kesem-test, never a live site).
+#  - every 30 minutes (night: every hour): main changed, or PetDeal's dashboard data changed → the PetDeal site is updated
+#  - by hand: node tools/ci.mjs petdeal (owner approved the automatic PetDeal update, 14.12.2026)
+# Nothing the build prints is shown here; a failure attaches the log ENCRYPTED.
+name: PetDeal site
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15,45 4-21 * * *"
+    - cron: "15 22,23,0,1,2,3 * * *"
+permissions:
+  contents: read
+concurrency:
+  group: petdeal-site
+  cancel-in-progress: false
+env:
+  STORE: petdeal
+  NEXT_PUBLIC_SITE_URL: https://petdeal-test.web.app
+jobs:
+  # schedule only: is there anything new? (PetDeal's public data + the code version)
+  check:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      changed: ${{ steps.cmp.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - id: cmp
+        working-directory: web
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          npm ci --no-audit --no-fund >>"$L" 2>&1
+          node scripts/apply-store.mjs >>"$L" 2>&1
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/pull/$s.mjs" >>"$L" 2>&1; done
+          data=$(node scripts/after-build/data-version.mjs --print)
+          code=$(git rev-parse HEAD)
+          site_data=$(curl -fsS --max-time 10 "https://petdeal-test.web.app/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          site_code=$(curl -fsS --max-time 10 "https://petdeal-test.web.app/build.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          if [ "$data" != "$site_data" ] || [ "$code" != "$site_code" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; echo "something new"; else echo "changed=false" >> "$GITHUB_OUTPUT"; echo "nothing new"; fi
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log
+          path: log.enc
+          retention-days: 3
+
+  build:
+    needs: check
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.check.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        working-directory: web
+        run: npm ci >>"$RUNNER_TEMP/log.txt" 2>&1
+      - name: Build (PetDeal)
+        working-directory: web
+        run: |
+          npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
+          git rev-parse HEAD > out/build.txt
+          echo "built: $(find out -name '*.html' | wc -l) pages"
+      - name: Upload (petdeal-test hosting only)
+        env:
+          SA: ${{ secrets.FIREBASE_SA_PETDEAL }}
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          echo "$SA" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx -y firebase-tools@15 deploy --only hosting --project petdeal-test --config firebase.petdeal.json --non-interactive >>"$L" 2>&1 && ok=1
+          rm -f "$RUNNER_TEMP/sa.json"
+          [ -n "$ok" ] || exit 1
+          echo "### Uploaded to the PetDeal site" >> "$GITHUB_STEP_SUMMARY"
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log
+          path: log.enc
+          retention-days: 3
