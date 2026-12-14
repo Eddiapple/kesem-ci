@@ -107,7 +107,7 @@ jobs:
       - name: Check the live version builds
         if: env.REF != 'main'
         working-directory: web
-        run: NEXT_PUBLIC_SITE_ENV=live NEXT_PUBLIC_SITE_URL=https://example.invalid npx next build >>"$RUNNER_TEMP/log.txt" 2>&1
+        run: node scripts/apply-store.mjs >>"$RUNNER_TEMP/log.txt" 2>&1 && NEXT_PUBLIC_SITE_ENV=live NEXT_PUBLIC_SITE_URL=https://example.invalid npx next build >>"$RUNNER_TEMP/log.txt" 2>&1
       - name: Build
         working-directory: web
         run: |
