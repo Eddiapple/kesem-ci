@@ -6,9 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       site:
-        description: "site address"
+        description: "site address (one of our stores' sites, or local for e2e)"
         required: true
-        default: https://kesem-test.web.app
       ref:
         description: "branch of the check tools"
         required: true
@@ -20,7 +19,26 @@ on:
 permissions:
   contents: read
 jobs:
+  # only our own sites, a known mode and a branch name — whoever starts it (the project names are secrets, not written here)
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          SITE: ${{ inputs.site }}
+          REF: ${{ inputs.ref }}
+          MODE: ${{ inputs.mode }}
+          TEST_PROJECTS: ${{ secrets.TEST_PROJECTS }}
+          LIVE_PROJECT: ${{ secrets.LIVE_PROJECT }}
+          LIVE_URL: ${{ vars.LIVE_URL }}
+        run: |
+          case "$MODE" in crawl|load|pages) ;; e2e) [ "$SITE" = local ] || { echo "e2e runs on a local copy: site=local"; exit 1; }; exit 0;; *) echo "Not a mode"; exit 1;; esac
+          echo "$REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' && ! echo "$REF" | grep -q '[.][.]' || { echo "Not a branch name"; exit 1; }
+          [ -n "$TEST_PROJECTS" ] && [ -n "$LIVE_PROJECT" ] || { echo "The site list is missing"; exit 1; }
+          echo "$SITE" | grep -Eq "^https://((${TEST_PROJECTS})(--[a-z0-9-]+)?|${LIVE_PROJECT})[.]web[.]app\$" || { [ -n "$LIVE_URL" ] && [ "$SITE" = "$LIVE_URL" ]; } || { echo "Only the store's own sites"; exit 1; }
+
   crawl:
+    needs: guard
     if: inputs.mode == 'crawl'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -57,6 +75,7 @@ jobs:
   # 5 machines side by side (5 visitor addresses, like real traffic): 100 visitors each on pages + 300 searches and
   # 300 AI-store searches a minute each, for 2 minutes. Read-only. ≈ 10 build minutes and ≈ 2 GB of site traffic a run.
   load:
+    needs: guard
     if: inputs.mode == 'load'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -97,6 +116,7 @@ jobs:
   # A real browser buys end to end on a LOCAL copy of the store on this machine (the site built for the emulators +
   # the servers + database + sign-in emulators): no real account, payment or email. ≈ 25 build minutes a run.
   e2e:
+    needs: guard
     if: inputs.mode == 'e2e'
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -140,7 +160,7 @@ jobs:
         run: |
           L="$RUNNER_TEMP/log.txt"
           # the journey at 127.0.0.1, the forms at "localhost" (the email server's address rules, like the real sites)
-          firebase emulators:exec --only hosting,functions,firestore,auth --project kesem-test 'node tools/launch/journey.mjs http://127.0.0.1:5000; j=$?; node tools/launch/forms.mjs http://localhost:5000; exit $(( j | $? ))' >"$RUNNER_TEMP/journey.txt" 2>&1 && ok=1
+          firebase emulators:exec --only hosting,functions,firestore,auth --project test 'node tools/launch/journey.mjs http://127.0.0.1:5000; j=$?; node tools/launch/forms.mjs http://localhost:5000; exit $(( j | $? ))' >"$RUNNER_TEMP/journey.txt" 2>&1 && ok=1
           cat "$RUNNER_TEMP/journey.txt" >>"$L"
           # each email was "sent" (printed, never sent, on the local copy)
           for t in order return-owner contact-owner contact-ack welcome reset; do
@@ -169,6 +189,7 @@ jobs:
   # Every kind of page (≈30) × 4 languages × phone + desktop in a real browser, like a first-time visitor: no script
   # errors, no failed requests, one H1, nothing wider than the phone. Read-only. ≈ 15 build minutes a run.
   pages:
+    needs: guard
     if: inputs.mode == 'pages'
     runs-on: ubuntu-latest
     timeout-minutes: 45

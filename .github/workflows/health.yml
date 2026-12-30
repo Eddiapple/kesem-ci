@@ -17,6 +17,11 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # store A's test site: its address and its AI-chat address are secrets of this environment (not written here)
+    environment: store-a-test
+    env:
+      URL: ${{ secrets.URL }}
+      MCP_URL: ${{ secrets.MCP_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,14 +37,14 @@ jobs:
         run: sleep 60
       - name: Check the test site
         run: |
-          node security/health-check.mjs https://kesem-test.web.app >>"$RUNNER_TEMP/log.txt" 2>&1
+          node security/health-check.mjs "$URL" >>"$RUNNER_TEMP/log.txt" 2>&1
           echo "all checks passed"
       # the same price on the site and in the AI chats (every 10th product, every size) — round 11 of 08.12.2026
       - name: Same prices on the site and in the AI chats
         run: |
           [ -f mcp/scripts/live/parity-check.mjs ] || { echo "not on main yet"; exit 0; }
           cd mcp && npm ci --omit=dev >>"$RUNNER_TEMP/log.txt" 2>&1
-          node scripts/live/parity-check.mjs https://kesem-test.web.app https://me-west1-kesem-test.cloudfunctions.net/mcp --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
+          node scripts/live/parity-check.mjs "$URL" "$MCP_URL" --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
           echo "prices match"
       - name: Encrypted log (failure only)
         if: failure()
