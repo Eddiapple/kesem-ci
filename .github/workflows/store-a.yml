@@ -9,6 +9,9 @@
 # removed them); after the upload the site is health-checked; the result (ok / fail, fails in a row) is written to the
 # store's database (meta/siteRebuild), where the store server stops starting updates after 3 failures in a row.
 name: Store A
+# a preview's run name carries the exact commit it built (never the branch: a branch name can name a store), so
+# "node tools/ci.mjs merge" can prove a pull request's head commit had a green preview (reliability-100 #20)
+run-name: ${{ inputs.ref != 'main' && inputs.sha && format('Store A preview {0}', inputs.sha) || 'Store A' }}
 on:
   workflow_dispatch:
     inputs:
@@ -16,6 +19,10 @@ on:
         description: "branch (main = the test site)"
         required: true
         default: main
+      sha:
+        description: "the branch's exact commit (filled in by node tools/ci.mjs preview)"
+        required: false
+        default: ""
       allow_drop:
         description: "allow a big drop (the owner really removed many products)"
         type: boolean
@@ -26,6 +33,10 @@ on:
       ref:
         type: string
         required: true
+      sha:
+        type: string
+        required: false
+        default: ""
       allow_drop:
         type: boolean
         required: false
@@ -40,6 +51,8 @@ concurrency:
   cancel-in-progress: ${{ (inputs.ref || 'main') != 'main' }}
 env:
   REF: ${{ inputs.ref || 'main' }}
+  # a preview: build exactly this commit of the branch (empty = the branch's newest commit)
+  SHA: ${{ inputs.ref != 'main' && inputs.sha || '' }}
   # a dashboard that cannot be read stops the build instead of uploading the committed defaults (web/scripts/pull/pull-kit.mjs)
   KEN_STRICT_PULL: "1"
 jobs:
@@ -113,13 +126,14 @@ jobs:
       - name: A branch name only
         run: |
           echo "$REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' && ! echo "$REF" | grep -q '[.][.]' || { echo "Not a branch name"; exit 1; }
+          [ -z "$SHA" ] || echo "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "Not a commit"; exit 1; }
       - name: Make room
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.PRIVATE_REPO }}
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-          ref: ${{ env.REF }}
+          ref: ${{ env.SHA || env.REF }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -232,11 +246,12 @@ jobs:
       - name: A branch name only
         run: |
           echo "$REF" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' && ! echo "$REF" | grep -q '[.][.]' || { echo "Not a branch name"; exit 1; }
+          [ -z "$SHA" ] || echo "$SHA" | grep -Eq '^[0-9a-f]{40}$' || { echo "Not a commit"; exit 1; }
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.PRIVATE_REPO }}
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-          ref: ${{ env.REF }}
+          ref: ${{ env.SHA || env.REF }}
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:

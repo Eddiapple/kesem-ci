@@ -85,6 +85,55 @@ jobs:
           path: log.enc
           retention-days: 7
 
+  # daily synthetic order (reliability-100 #74): a full test purchase of each TEST store's code from main, on a local
+  # database copy (the Firestore emulator) — never a real database, account or payment. A store with its own id (the
+  # environment secret STORE) buys every kit of its own (test:store-checkout); the default store runs test:checkout.
+  # A failure turns the run red; only a neutral line is shown, the details go to the encrypted log.
+  order:
+    if: github.event.schedule != '50 4 * * 1' && inputs.mode != 'weekly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - store-a-test
+          - store-b-test
+    environment: ${{ matrix.env }}
+    env:
+      STORE: ${{ secrets.STORE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Synthetic order (local database copy)
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          npm install -g firebase-tools@15.40.0 >>"$L" 2>&1
+          cd mcp && npm ci --no-audit --no-fund >>"$L" 2>&1
+          if [ -n "$STORE" ]; then npm run test:store-checkout >>"$L" 2>&1; else npm run test:checkout >>"$L" 2>&1; fi && echo "synthetic order: passed" || { echo "synthetic order: FAILED - see the encrypted log"; exit 1; }
+      - name: Encrypted log
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: touch "$RUNNER_TEMP/log.txt" && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keeper-order-${{ matrix.env }}
+          path: log.enc
+          retention-days: 7
+
   engine:
     runs-on: ubuntu-latest
     timeout-minutes: 15
