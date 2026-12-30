@@ -12,6 +12,10 @@
 # The live project's name is a secret (LIVE_PROJECT), and so is the list of test projects (TEST_PROJECTS) — not written
 # here. B's address: the repository variable LIVE_URL, else the live project's own address.
 # Like store-a.yml: the code is NOT in this repository; nothing the build prints is shown; a failed log is encrypted.
+# Safety (30.12.2026): a dashboard that cannot be read stops the build; the drop guard (far fewer products / pages than
+# the live site now = no upload; the repository variable ALLOW_DROP=1 lets one through); a smoke check after the upload;
+# B's result is written to the live database (meta/siteRebuild: lastResult, failStreak…) for the store server.
+# TODO: roll back the live site by itself after a failed smoke check (hosting:clone, as store-a.yml) — owner's decision.
 name: Live site (owner only)
 on:
   workflow_dispatch:
@@ -31,6 +35,8 @@ concurrency:
   group: live-site
   cancel-in-progress: false
 env:
+  # a dashboard that cannot be read stops the build instead of uploading the committed defaults (web/scripts/pull/pull-kit.mjs)
+  KEN_STRICT_PULL: "1"
   AUTO_URL: ${{ vars.LIVE_URL || format('https://{0}.web.app', secrets.LIVE_PROJECT) }}
 jobs:
   # B: did the owner change anything in the dashboard since the live site was built? (reads public data; seconds)
@@ -71,7 +77,8 @@ jobs:
         run: |
           L="$RUNNER_TEMP/log.txt"
           npm ci --no-audit --no-fund >>"$L" 2>&1
-          for s in pull-settings pull-content pull-products pull-deals pull-community; do f="scripts/pull/$s.mjs"; [ -f "$f" ] || f="scripts/$s.mjs"; node "$f" >>"$L" 2>&1; done
+          # the dashboard not answering = no update this round (the live site stays; the next round tries again)
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do f="scripts/pull/$s.mjs"; [ -f "$f" ] || f="scripts/$s.mjs"; node "$f" >>"$L" 2>&1 || { echo "changed=false" >> "$GITHUB_OUTPUT"; echo "the dashboard could not be read - no update this round"; exit 0; }; done
           data=$(node scripts/after-build/data-version.mjs --print)
           site_data=$(curl -fsS --max-time 10 "$AUTO_URL/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
           if [ "$data" != "$site_data" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; echo "dashboard changed"; else echo "changed=false" >> "$GITHUB_OUTPUT"; echo "nothing new"; fi
@@ -139,6 +146,13 @@ jobs:
           npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
           git rev-parse HEAD > out/build.txt
           echo "built: $(find out -name '*.html' | wc -l) pages"
+      # the new build must not have far fewer products / pages / feed rows than the live site that is up now
+      - name: Drop guard
+        env:
+          KEN_ALLOW_DROP: ${{ vars.ALLOW_DROP }}
+        run: |
+          [ -f web/scripts/after-build/build-counts.mjs ] || { echo "not in this version yet"; exit 0; }
+          node web/scripts/after-build/build-counts.mjs --compare "$URL" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "no big drop" || { echo "STOPPED: far fewer products or pages than the live site - nothing uploaded (see the encrypted log; the variable ALLOW_DROP=1 lets one through)"; exit 1; }
       - name: Upload (live hosting)
         env:
           SA: ${{ secrets.FIREBASE_SA_LIVE }}
@@ -146,10 +160,31 @@ jobs:
         run: |
           echo "$SA" > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npx -y firebase-tools@15 deploy --only hosting --project "$LIVE_PROJECT" --non-interactive >>"$RUNNER_TEMP/log.txt" 2>&1 && ok=1
+          npx -y firebase-tools@15.40.0 deploy --only hosting --project "$LIVE_PROJECT" --non-interactive >>"$RUNNER_TEMP/log.txt" 2>&1 && ok=1
           rm -f "$RUNNER_TEMP/sa.json"
           [ -n "$ok" ] || exit 1
           echo "### Uploaded to the live store ($GITHUB_EVENT_NAME)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke check of the live site
+        env:
+          KEN_SITE_ENV: live
+        run: |
+          [ -f security/health-check.mjs ] || exit 0
+          sleep 60 # the new version reaches the CDN
+          node security/health-check.mjs "$URL" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "healthy" || { echo "the live site is not healthy - see the encrypted log"; exit 1; }
+      # B (data runs): the result in the live database (meta/siteRebuild) — never turns the run red by itself
+      - name: Record the result
+        if: (success() || failure()) && env.REF != 'main'
+        env:
+          SA: ${{ secrets.FIREBASE_SA_LIVE }}
+          LIVE_PROJECT: ${{ secrets.LIVE_PROJECT }}
+          RESULT: ${{ job.status == 'success' && 'ok' || 'fail' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$SA" ] && [ -f security/record-result.mjs ] || { echo "nothing to record yet"; exit 0; }
+          (cd security && npm ci --no-audit --no-fund) >>"$RUNNER_TEMP/log.txt" 2>&1 || { echo "could not install the recorder"; exit 0; }
+          echo "$SA" > "$RUNNER_TEMP/sa.json"
+          GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json" node security/record-result.mjs "$LIVE_PROJECT" "$RESULT" "$RUN_URL" || true
+          rm -f "$RUNNER_TEMP/sa.json"
       - name: Encrypted log (failure only)
         if: failure()
         env:

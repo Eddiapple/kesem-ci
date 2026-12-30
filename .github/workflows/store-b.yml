@@ -5,11 +5,24 @@
 #  - every 30 minutes (night: every hour): main changed, or the store's dashboard data changed → its site is updated
 #  - by hand: node tools/ci.mjs store-b
 # Nothing the build prints is shown here; a failure attaches the log ENCRYPTED.
+# Safety, the same as store A (store-a.yml): a dashboard that cannot be read stops the build; the drop guard
+# ("allow_drop" when the owner really removed many products); a health check after the upload; the result is written
+# to the store's database (meta/siteRebuild); the quick tests run on every update.
 name: Store B
 on:
   workflow_dispatch:
+    inputs:
+      allow_drop:
+        description: "allow a big drop (the owner really removed many products)"
+        type: boolean
+        default: false
   # the old entry point calls this
   workflow_call:
+    inputs:
+      allow_drop:
+        type: boolean
+        required: false
+        default: false
   schedule:
     - cron: "15,45 4-21 * * *"
     - cron: "15 22,23,0,1,2,3 * * *"
@@ -18,6 +31,9 @@ permissions:
 concurrency:
   group: store-b-site
   cancel-in-progress: false
+env:
+  # a dashboard that cannot be read stops the build instead of uploading the committed defaults (web/scripts/pull/pull-kit.mjs)
+  KEN_STRICT_PULL: "1"
 jobs:
   # schedule only: is there anything new? (the store's public data + the code version)
   check:
@@ -48,7 +64,8 @@ jobs:
           L="$RUNNER_TEMP/log.txt"
           npm ci --no-audit --no-fund >>"$L" 2>&1
           node scripts/apply-store.mjs >>"$L" 2>&1
-          for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/pull/$s.mjs" >>"$L" 2>&1; done
+          # the dashboard not answering = no update this round (the site that is up stays; the next round tries again)
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/pull/$s.mjs" >>"$L" 2>&1 || { echo "changed=false" >> "$GITHUB_OUTPUT"; echo "the dashboard could not be read - no update this round"; exit 0; }; done
           data=$(node scripts/after-build/data-version.mjs --print)
           code=$(git rev-parse HEAD)
           site_data=$(curl -fsS --max-time 10 "$NEXT_PUBLIC_SITE_URL/data-version.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
@@ -96,7 +113,15 @@ jobs:
           npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
           git rev-parse HEAD > out/build.txt
           echo "built: $(find out -name '*.html' | wc -l) pages"
+      # the new build must not have far fewer products / pages / feed rows than the store's test site that is up now
+      - name: Drop guard
+        env:
+          KEN_ALLOW_DROP: ${{ inputs.allow_drop && '1' || '' }}
+        run: |
+          [ -f web/scripts/after-build/build-counts.mjs ] || { echo "not on main yet"; exit 0; }
+          node web/scripts/after-build/build-counts.mjs --compare "$NEXT_PUBLIC_SITE_URL" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "no big drop" || { echo "STOPPED: far fewer products or pages than the site that is up now - nothing uploaded (see the encrypted log; run again with allow_drop if the owner removed them)"; exit 1; }
       - name: Upload (the store's test hosting only)
+        id: upload
         env:
           SA: ${{ secrets.SA }}
           PROJECT: ${{ secrets.PROJECT }}
@@ -104,12 +129,50 @@ jobs:
           L="$RUNNER_TEMP/log.txt"
           # the store's own hosting settings (firebase.<store>.json), else the engine's
           CONFIG="firebase.$STORE.json"; [ -f "$CONFIG" ] || CONFIG=firebase.json
+          # test hosting answers "X-Robots-Tag: noindex, nofollow" on everything (never the live site)
+          [ ! -f stores/test-hosting.mjs ] || CONFIG=$(node stores/test-hosting.mjs "$CONFIG" "$PROJECT" 2>>"$L")
           echo "$SA" > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npx -y firebase-tools@15 deploy --only hosting --project "$PROJECT" --config "$CONFIG" --non-interactive >>"$L" 2>&1 && ok=1
+          # keep the version that is up now (the "previous" channel), so a failed health check can put it back
+          SITE=$(node -e 'const h=require("./"+process.argv[1]).hosting;console.log((Array.isArray(h)?h[0]:h).site||"")' "$CONFIG" 2>/dev/null); SITE=${SITE:-$PROJECT}
+          echo "site=$SITE" >> "$GITHUB_OUTPUT"
+          npx -y firebase-tools@15.40.0 hosting:clone "$SITE:live" "$SITE:previous" --project "$PROJECT" >>"$L" 2>&1 && echo "snap=1" >> "$GITHUB_OUTPUT" || echo "no earlier version kept (first upload?)"
+          npx -y firebase-tools@15.40.0 deploy --only hosting --project "$PROJECT" --config "$CONFIG" --non-interactive >>"$L" 2>&1 && ok=1
           rm -f "$RUNNER_TEMP/sa.json"
           [ -n "$ok" ] || exit 1
           echo "### Uploaded to store B's test site" >> "$GITHUB_STEP_SUMMARY"
+      - name: Health check of the store's test site
+        id: health
+        env:
+          KEN_SITE_ENV: test
+        run: |
+          sleep 60 # the new version reaches the CDN
+          node security/health-check.mjs "$NEXT_PUBLIC_SITE_URL" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "healthy" || { echo "the site is not healthy - see the encrypted log"; exit 1; }
+      # the health check failed: put back the version that was up before this upload (kept in the "previous" channel)
+      - name: Roll back
+        if: failure() && steps.health.outcome == 'failure' && steps.upload.outputs.snap == '1'
+        env:
+          SA: ${{ secrets.SA }}
+          PROJECT: ${{ secrets.PROJECT }}
+          SITE: ${{ steps.upload.outputs.site }}
+        run: |
+          echo "$SA" > "$RUNNER_TEMP/sa.json"
+          GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json" npx -y firebase-tools@15.40.0 hosting:clone "$SITE:previous" "$SITE:live" --project "$PROJECT" >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "### Rolled back to the version before this upload" >> "$GITHUB_STEP_SUMMARY" || echo "could not roll back - see the encrypted log"
+          rm -f "$RUNNER_TEMP/sa.json"
+      # the result in the store's database (meta/siteRebuild: lastResult, failStreak…) — never turns the run red by itself
+      - name: Record the result
+        if: success() || failure()
+        env:
+          SA: ${{ secrets.RESULT_SA || secrets.SA }}
+          PROJECT: ${{ secrets.PROJECT }}
+          RESULT: ${{ job.status == 'success' && 'ok' || 'fail' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -f security/record-result.mjs ] || { echo "not on main yet"; exit 0; }
+          (cd security && npm ci --no-audit --no-fund) >>"$RUNNER_TEMP/log.txt" 2>&1 || { echo "could not install the recorder"; exit 0; }
+          echo "$SA" > "$RUNNER_TEMP/sa.json"
+          GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json" node security/record-result.mjs "$PROJECT" "$RESULT" "$RUN_URL" || true
+          rm -f "$RUNNER_TEMP/sa.json"
       - name: Encrypted log (failure only)
         if: failure()
         env:
@@ -119,5 +182,47 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: log
+          path: log.enc
+          retention-days: 3
+
+  # every update: the quick tests (lessons guard, database security rules, AI-chat store and email unit tests), side by
+  # side with the build. Reads nothing of the store; a failure turns the run red and leaves an encrypted log.
+  tests:
+    needs: check
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.check.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Quick tests
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          npm install -g firebase-tools@15.40.0 >>"$L" 2>&1
+          [ ! -f tools/guard/guard-test.mjs ] || node tools/guard/guard-test.mjs >>"$L" 2>&1
+          (cd security && npm ci && npm test) >>"$L" 2>&1
+          (cd mcp && npm ci && npm test) >>"$L" 2>&1
+          (cd notify && npm ci && npm test) >>"$L" 2>&1
+          echo "quick tests passed"
+      - name: Encrypted log (failure only)
+        if: failure()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-log
           path: log.enc
           retention-days: 3
