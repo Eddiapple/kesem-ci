@@ -1,0 +1,119 @@
+# The keeper: every day, a read-only round over every store environment and over this build machine; once a week also
+# the packages' security notices, the Node end-of-life date and the drift between the hosting setups. The checks are
+# tools/ci/keeper.mjs in the private code (fetched with the read-only key). It never writes anything. The summary shows
+# only neutral check names and states; details go to the log, attached ENCRYPTED. A red item turns the run red, so
+# GitHub emails the owner. By hand: gh workflow run keeper.yml -f mode=all
+name: Keeper
+on:
+  schedule:
+    - cron: "40 3 * * *" # daily
+    - cron: "50 4 * * 1" # weekly (Monday)
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [daily, weekly, all]
+        default: all
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: keeper
+  cancel-in-progress: false
+jobs:
+  store:
+    if: github.event.schedule != '50 4 * * 1' && inputs.mode != 'weekly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # one entry per store environment (URL, PROJECT, SA; STORE for a store with its own project).
+        # Enable the live store once the environment exists: add `- store-a-live` below.
+        env:
+          - store-a-test
+          - store-b-test
+          # - store-a-live
+    environment: ${{ matrix.env }}
+    env:
+      ENV_NAME: ${{ matrix.env }}
+      LIVE: ${{ endsWith(matrix.env, '-live') }}
+      URL: ${{ secrets.URL }}
+      PROJECT: ${{ secrets.PROJECT }}
+      STORE: ${{ secrets.STORE }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          fetch-depth: 50
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # the dashboard's data as it is in the database now (the same way the store jobs compare before a build)
+      - name: Read the store's data now
+        id: data
+        continue-on-error: true
+        working-directory: web
+        env:
+          NEXT_PUBLIC_SITE_URL: ${{ secrets.URL }}
+          NEXT_PUBLIC_SITE_ENV: ${{ endsWith(matrix.env, '-live') && 'live' || '' }}
+        run: |
+          L="$RUNNER_TEMP/log.txt"
+          npm ci --no-audit --no-fund >>"$L" 2>&1
+          node scripts/apply-store.mjs >>"$L" 2>&1
+          for s in pull-settings pull-content pull-products pull-deals pull-community; do node "scripts/pull/$s.mjs" >>"$L" 2>&1 || exit 1; done
+          echo "version=$(node scripts/after-build/data-version.mjs --print)" >> "$GITHUB_OUTPUT"
+      - name: Keeper round (store)
+        env:
+          SA: ${{ secrets.SA }}
+          DATA_VERSION: ${{ steps.data.outputs.version }}
+        run: MAIN_SHA="$(git rev-parse HEAD)" node tools/ci/keeper.mjs store
+      - name: Encrypted log
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: touch "$RUNNER_TEMP/log.txt" && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keeper-${{ matrix.env }}
+          path: log.enc
+          retention-days: 7
+
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Keeper round (build machine)
+        if: github.event.schedule != '50 4 * * 1' && inputs.mode != 'weekly'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/ci/keeper.mjs ci
+      - name: Keeper round (weekly)
+        if: always() && (github.event.schedule == '50 4 * * 1' || inputs.mode == 'weekly' || inputs.mode == 'all')
+        run: node tools/ci/keeper.mjs weekly
+      - name: Encrypted log
+        if: always()
+        env:
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+        run: touch "$RUNNER_TEMP/log.txt" && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keeper-engine
+          path: log.enc
+          retention-days: 7

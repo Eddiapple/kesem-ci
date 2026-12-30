@@ -1,28 +1,47 @@
-# Twice a day, and right after every update of the test site: checks that the running site, the AI-chat store and the
-# "connect your AI" sign-in all work. Reads public pages only. Details are never shown here; a failure turns the run red
-# (GitHub emails the owner) and the full log is attached ENCRYPTED.
+# Every 6 hours, and right after every update of store A's test site: checks that each store's running site, its
+# AI-chat store and the "connect your AI" sign-in all work. One run per store environment (matrix below); each run
+# reads only its own environment's secrets (URL; MCP_URL when that store has an AI-chat address). Reads public pages
+# only. Details are never shown here; a failure turns the run red (GitHub emails the owner) and the full log is
+# attached ENCRYPTED. Part of the keeper (see keeper.yml).
 name: Health
 on:
   schedule:
-    - cron: "15 5,17 * * *"
+    - cron: "15 2,8,14,20 * * *"
   workflow_dispatch:
+    inputs:
+      only:
+        description: "one environment only (empty = all)"
+        type: string
+        default: ""
   workflow_call:
     inputs:
       wait:
         type: boolean
         default: false
+      only:
+        type: string
+        default: ""
 permissions:
   contents: read
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # store A's test site: its address and its AI-chat address are secrets of this environment (not written here)
-    environment: store-a-test
+    strategy:
+      fail-fast: false
+      matrix:
+        # The store environments. Called right after store A's update (wait = true): store A only.
+        # Enable the live store once the environment exists (secrets URL, MCP_URL): add "store-a-live" to the list.
+        env: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || (inputs.wait && '["store-a-test"]' || '["store-a-test","store-b-test"]')) }}
+    environment: ${{ matrix.env }}
     env:
       URL: ${{ secrets.URL }}
       MCP_URL: ${{ secrets.MCP_URL }}
     steps:
+      - name: The environment has the site address
+        run: |
+          [ -n "$URL" ] || { echo "the environment has no URL secret"; exit 1; }
+          [ -n "$MCP_URL" ] && echo "site + AI-chat address present" || echo "site address present (no AI-chat address: the price comparison is skipped)"
       - uses: actions/checkout@v4
         with:
           repository: ${{ secrets.PRIVATE_REPO }}
@@ -35,13 +54,14 @@ jobs:
       - name: Give a new version a minute to reach every server
         if: inputs.wait
         run: sleep 60
-      - name: Check the test site
+      - name: Check the site
         run: |
           node security/health-check.mjs "$URL" >>"$RUNNER_TEMP/log.txt" 2>&1
           echo "all checks passed"
       # the same price on the site and in the AI chats (every 10th product, every size) — round 11 of 08.12.2026
       - name: Same prices on the site and in the AI chats
         run: |
+          [ -n "$MCP_URL" ] || { echo "no AI-chat address for this store"; exit 0; }
           [ -f mcp/scripts/live/parity-check.mjs ] || { echo "not on main yet"; exit 0; }
           cd mcp && npm ci --omit=dev >>"$RUNNER_TEMP/log.txt" 2>&1
           node scripts/live/parity-check.mjs "$URL" "$MCP_URL" --every 10 >>"$RUNNER_TEMP/log.txt" 2>&1
@@ -50,10 +70,10 @@ jobs:
         if: failure()
         env:
           LOG_KEY: ${{ secrets.LOG_KEY }}
-        run: openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
+        run: touch "$RUNNER_TEMP/log.txt" && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/log.txt" -out log.enc -pass env:LOG_KEY
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: health-log
+          name: health-log-${{ matrix.env }}
           path: log.enc
           retention-days: 3
