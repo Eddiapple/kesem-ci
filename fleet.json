@@ -1,17 +1,20 @@
 {
  "slots": {
   "store-b": {
-   "sha": "86bf7e618d00b078fc465846ad8b1b5befeb7cda",
+   "sha": "a25fad4ad352f841219e122e40eacd0740ee4816",
    "prev": [
+    "86bf7e618d00b078fc465846ad8b1b5befeb7cda",
     "main"
    ],
-   "at": "2026-12-31T16:26:57.807Z",
-   "run": "52999301013",
+   "at": "2026-12-31T18:11:29.766Z",
+   "run": "53014487402",
    "last": {
     "result": "ok",
     "run": "52999301013",
     "at": "2026-12-31T16:33:01.003Z"
-   }
+   },
+   "pending": true,
+   "was": "86bf7e618d00b078fc465846ad8b1b5befeb7cda"
   }
  }
 }
