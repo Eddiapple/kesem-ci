@@ -172,6 +172,11 @@ jobs:
           npm run build >>"$RUNNER_TEMP/log.txt" 2>&1
           git rev-parse HEAD > out/build.txt
           echo "built: $(find out -name '*.html' | wc -l) pages"
+      # what an AI agent's browser reads (Chrome's accessibility tree) on the buy path: every button, link and field has a name
+      - name: Agent check
+        run: |
+          [ -f tools/guard/agent-a11y.mjs ] || { echo "not on main yet"; exit 0; }
+          node tools/guard/agent-a11y.mjs web/out >>"$RUNNER_TEMP/log.txt" 2>&1 && echo "every control on the buy path has a name" || { echo "STOPPED: a control without a name (see the encrypted log)"; exit 1; }
       # the new build must not have far fewer products / pages / feed rows than the store's test site that is up now
       - name: Drop guard
         env:
