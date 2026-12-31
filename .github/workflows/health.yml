@@ -32,11 +32,14 @@ jobs:
       matrix:
         # The store environments. Called right after store A's update (wait = true): store A only.
         # Enable the live store once the environment exists (secrets URL, MCP_URL): add "store-a-live" to the list.
+        # registry:envs — the last list on the next line is written by the private repository's store registry tool.
         env: ${{ fromJSON(inputs.only && format('["{0}"]', inputs.only) || (inputs.wait && '["store-a-test"]' || '["store-a-test","store-b-test"]')) }}
     environment: ${{ matrix.env }}
     env:
       URL: ${{ secrets.URL }}
       MCP_URL: ${{ secrets.MCP_URL }}
+      # the store's id (environments of a store with its own project): its own dashboard address in the health check
+      STORE: ${{ secrets.STORE }}
     steps:
       - name: The environment has the site address
         run: |

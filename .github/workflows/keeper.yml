@@ -31,8 +31,10 @@ jobs:
         # one entry per store environment (URL, PROJECT, SA; STORE for a store with its own project).
         # Enable the live store once the environment exists: add `- store-a-live` below.
         env:
+          # registry:envs begin (written by the private repository's store registry tool; never edit these lines by hand)
           - store-a-test
           - store-b-test
+          # registry:envs end
           # - store-a-live
     environment: ${{ matrix.env }}
     env:
@@ -97,8 +99,10 @@ jobs:
       fail-fast: false
       matrix:
         env:
+          # registry:envs begin (written by the private repository's store registry tool; never edit these lines by hand)
           - store-a-test
           - store-b-test
+          # registry:envs end
     environment: ${{ matrix.env }}
     env:
       STORE: ${{ secrets.STORE }}
