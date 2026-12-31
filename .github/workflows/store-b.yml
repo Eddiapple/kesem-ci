@@ -215,6 +215,7 @@ jobs:
           L="$RUNNER_TEMP/log.txt"
           npm install -g firebase-tools@15.40.0 >>"$L" 2>&1
           [ ! -f tools/guard/guard-test.mjs ] || node tools/guard/guard-test.mjs >>"$L" 2>&1
+          [ ! -f tools/guard/engine-names.mjs ] || node tools/guard/engine-names.mjs --self >>"$L" 2>&1
           (cd security && npm ci && npm test) >>"$L" 2>&1
           (cd mcp && npm ci && npm test && npm run test:store-checkout) >>"$L" 2>&1
           (cd notify && npm ci && npm test) >>"$L" 2>&1
