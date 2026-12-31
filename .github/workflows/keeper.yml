@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # 100 stores: 8 at a time per list (about 1 minute each → ~13 minutes; GitHub: 20 jobs at once per repository)
+      max-parallel: 8
       matrix:
         # one entry per store environment (URL, PROJECT, SA; STORE for a store with its own project).
         # Enable the live store once the environment exists: add `- store-a-live` below.
@@ -74,7 +76,11 @@ jobs:
         env:
           SA: ${{ secrets.SA }}
           DATA_VERSION: ${{ steps.data.outputs.version }}
-        run: MAIN_SHA="$(git rev-parse HEAD)" node tools/ci/keeper.mjs store
+          GH_TOKEN: ${{ github.token }}
+        # the version the fleet pinned for this slot (fleet.json on the branch fleet-state), if any
+        run: |
+          PIN_SHA=$(gh api "repos/$GITHUB_REPOSITORY/contents/fleet.json?ref=fleet-state" --jq .content 2>/dev/null | base64 -d 2>/dev/null | jq -r --arg s "${ENV_NAME%-test}" '.slots[$s].sha // empty' 2>/dev/null || true)
+          MAIN_SHA="$(git rev-parse HEAD)" PIN_SHA="$PIN_SHA" node tools/ci/keeper.mjs store
       - name: Encrypted log
         if: always()
         env:
@@ -97,6 +103,8 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      # 100 stores: 8 at a time per list (about 1 minute each → ~13 minutes; GitHub: 20 jobs at once per repository)
+      max-parallel: 8
       matrix:
         env:
           # registry:envs begin (written by the private repository's store registry tool; never edit these lines by hand)

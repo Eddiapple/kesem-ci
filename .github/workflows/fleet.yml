@@ -1,0 +1,291 @@
+# The fleet: every store slot's test site through the ONE store job (store.yml), for 1 or 500 stores alike.
+#  - every 30 minutes (night: every hour) "sites": for each slot, did main / its pinned version or the store's
+#    dashboard data change? then its site is updated (at most 10 slots at a time)
+#  - by hand "rollout" (node tools/ci.mjs rollout): one engine version to the test sites in WAVES —
+#      wave 0  store A (store-a.yml follows main by itself): must already serve the version (else nothing starts)
+#      wave 1  the canary (store.json "ci": { "canary": true }, else the first slot)
+#      wave 2  about 10 % of the fleet
+#      wave 3  the rest (two parts of up to 250 — GitHub runs at most 256 jobs from one matrix)
+#    The first failed build (its health check included) stops the waves after it. Each slot's version is recorded
+#    in fleet.json on the branch "fleet-state" (fleet-gate.yml); later updates of that slot keep that version.
+#  - by hand "rollback" (node tools/ci.mjs rollback <slot,…|all>): the slot(s) back to the version before
+#  - "stage: live" is NOT wired: it first needs the owner's approval in the environment "fleet-live" (required
+#    reviewers — GitHub settings, the owner's), and even then it only stops: the live store stays live.yml, by hand.
+# The plan is tools/fleet/plan.mjs in the private code; this file and its log show neutral slot names only.
+name: Fleet
+on:
+  schedule:
+    - cron: "15,45 4-21 * * *"
+    - cron: "15 22,23,0,1,2,3 * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [sites, rollout, rollback]
+        default: sites
+      sha:
+        description: "rollout: a full commit id of the private code (empty = main now)"
+        type: string
+        default: ""
+      until:
+        description: "rollout: the last wave"
+        type: choice
+        options: [canary, 10pct, all]
+        default: all
+      slots:
+        description: "rollout: only these slots (comma list, empty = all); rollback: slots or all"
+        type: string
+        default: ""
+      skip_wave0:
+        description: "rollout: do not require store A to serve the version first"
+        type: boolean
+        default: false
+      stage:
+        type: choice
+        options: [test, live]
+        default: test
+permissions:
+  contents: read
+concurrency:
+  group: fleet
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      action: ${{ steps.p.outputs.action }}
+      sha: ${{ steps.p.outputs.sha }}
+      canary: ${{ steps.p.outputs.canary }}
+      early: ${{ steps.p.outputs.early }}
+      rest1: ${{ steps.p.outputs.rest1 }}
+      rest2: ${{ steps.p.outputs.rest2 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          sparse-checkout: |
+            tools/fleet
+            stores
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ inputs.action || 'sites' }}
+          SHA: ${{ inputs.sha }}
+          UNTIL: ${{ inputs.until || 'all' }}
+          SLOTS: ${{ inputs.slots }}
+          STAGE: ${{ inputs.stage || 'test' }}
+        run: |
+          [ "$ACTION" = sites ] || [ "$STAGE" = test ] || { echo "stage live: waiting for the owner's approval (fleet-live)"; echo "action=live" >> "$GITHUB_OUTPUT"; for w in canary early rest1 rest2; do echo "$w=[]" >> "$GITHUB_OUTPUT"; done; exit 0; }
+          gh api "repos/$GITHUB_REPOSITORY/contents/fleet.json?ref=fleet-state" --jq .content 2>/dev/null | base64 -d > fleet.json 2>/dev/null || echo '{"slots":{}}' > fleet.json
+          [ -s fleet.json ] || echo '{"slots":{}}' > fleet.json
+          [ -n "$SHA" ] || SHA=$(git rev-parse HEAD)
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          node tools/fleet/plan.mjs "$ACTION" --state fleet.json --sha "$SHA" --until "$UNTIL" --slots "$SLOTS" > plan.json
+          node -e 'const p=require("./plan.json").plan;for(const w of ["canary","early","rest1","rest2"])console.log(w+": "+p[w].map(l=>l.slot).join(", "))' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # stage live: the owner approves in the environment "fleet-live" (it must have required reviewers — checked first,
+  # because a job naming an environment that does not exist would create it unprotected); then it still stops here
+  live-guard:
+    needs: plan
+    if: needs.plan.outputs.action == 'live'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          r=$(gh api "repos/$GITHUB_REPOSITORY/environments/fleet-live" --jq '[.protection_rules[].type] | index("required_reviewers") != null' 2>/dev/null || echo false)
+          [ "$r" = true ] || { echo "::error::the environment fleet-live does not exist or has no required reviewers: the owner sets it up first (GitHub settings)"; exit 1; }
+  live:
+    needs: live-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment: fleet-live
+    steps:
+      - run: |
+          echo "::error::approved, but live waves are not wired: the live store is updated only by live.yml (node tools/ci.mjs live)"
+          exit 1
+
+  # wave 0: store A (the engine's own test site, store-a.yml) must already serve the version
+  wave0:
+    needs: plan
+    if: needs.plan.outputs.action == 'rollout' && !inputs.skip_wave0
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: store-a-test
+    steps:
+      - env:
+          URL: ${{ secrets.URL }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          site=$(curl -fsS --max-time 15 "$URL/build.txt?t=$(date +%s)" | tr -d '[:space:]' || true)
+          [ "$site" = "$SHA" ] || { echo "::error::store A does not serve this version yet: node tools/ci.mjs store-a (or skip_wave0)"; exit 1; }
+          echo "store A serves the version"
+
+  # ---- the scheduled round: every slot, "check" (an update only when something changed) ----
+  sites-1:
+    needs: plan
+    if: needs.plan.outputs.action == 'sites' && needs.plan.outputs.rest1 != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rest1) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: check
+    secrets: inherit
+  sites-2:
+    needs: [plan, sites-1]
+    if: always() && needs.plan.outputs.action == 'sites' && needs.plan.outputs.rest2 != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rest2) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: check
+    secrets: inherit
+
+  # ---- rollout / rollback: gate → wave → gate → wave … (a gate settles the wave before it and pins the next) ----
+  gate-1:
+    needs: [plan, wave0]
+    if: always() && needs.plan.result == 'success' && (needs.plan.outputs.action == 'rollout' || needs.plan.outputs.action == 'rollback') && (needs.wave0.result == 'success' || needs.wave0.result == 'skipped')
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/fleet-gate.yml
+    with:
+      pin: ${{ needs.plan.outputs.canary != '[]' && needs.plan.outputs.canary || (needs.plan.outputs.early != '[]' && needs.plan.outputs.early || needs.plan.outputs.rest1) }}
+      rollback: ${{ needs.plan.outputs.action == 'rollback' }}
+    secrets: inherit
+  canary:
+    needs: [plan, gate-1]
+    if: needs.plan.outputs.canary != '[]'
+    strategy:
+      fail-fast: true
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.canary) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: build
+    secrets: inherit
+  gate-2:
+    needs: [plan, gate-1, canary]
+    if: always() && needs.gate-1.result == 'success' && needs.plan.outputs.canary != '[]'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/fleet-gate.yml
+    with:
+      settle: ${{ needs.plan.outputs.canary }}
+      settle_job: canary
+      pin: ${{ needs.plan.outputs.early != '[]' && needs.plan.outputs.early || needs.plan.outputs.rest1 }}
+    secrets: inherit
+  early:
+    needs: [plan, gate-1, gate-2]
+    if: always() && (needs.gate-2.result == 'success' || needs.gate-2.result == 'skipped') && needs.gate-1.result == 'success' && needs.plan.outputs.early != '[]'
+    strategy:
+      fail-fast: true
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.early) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: build
+    secrets: inherit
+  gate-3:
+    needs: [plan, gate-1, gate-2, early]
+    if: always() && needs.gate-1.result == 'success' && (needs.gate-2.result == 'success' || needs.gate-2.result == 'skipped') && needs.plan.outputs.early != '[]'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/fleet-gate.yml
+    with:
+      settle: ${{ needs.plan.outputs.early }}
+      settle_job: early
+      pin: ${{ needs.plan.outputs.rest1 }}
+    secrets: inherit
+  rest1:
+    needs: [plan, gate-1, gate-2, gate-3]
+    if: always() && needs.gate-1.result == 'success' && (needs.gate-2.result == 'success' || needs.gate-2.result == 'skipped') && (needs.gate-3.result == 'success' || needs.gate-3.result == 'skipped') && needs.plan.outputs.rest1 != '[]'
+    strategy:
+      fail-fast: ${{ needs.plan.outputs.action == 'rollout' }}
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rest1) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: build
+    secrets: inherit
+  gate-4:
+    needs: [plan, rest1]
+    if: always() && (needs.rest1.result == 'success' || needs.rest1.result == 'failure' || needs.rest1.result == 'cancelled')
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/fleet-gate.yml
+    with:
+      settle: ${{ needs.plan.outputs.rest1 }}
+      settle_job: rest1
+      pin: ${{ needs.plan.outputs.rest2 }}
+      rollback: ${{ needs.plan.outputs.action == 'rollback' }}
+    secrets: inherit
+  rest2:
+    needs: [plan, gate-4]
+    if: needs.plan.outputs.rest2 != '[]'
+    strategy:
+      fail-fast: ${{ needs.plan.outputs.action == 'rollout' }}
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.rest2) }}
+    uses: ./.github/workflows/store.yml
+    with:
+      slot: ${{ matrix.slot }}
+      ref: ${{ matrix.ref }}
+      mode: build
+    secrets: inherit
+  gate-5:
+    needs: [plan, rest2]
+    if: always() && (needs.rest2.result == 'success' || needs.rest2.result == 'failure' || needs.rest2.result == 'cancelled')
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/fleet-gate.yml
+    with:
+      settle: ${{ needs.plan.outputs.rest2 }}
+      settle_job: rest2
+    secrets: inherit
+
+  # a public repository's timed runs stop after 60 quiet days — this keeps the fleet's own on
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for w in fleet.yml uptime.yml keeper.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$w/enable" >/dev/null 2>&1 || true; done

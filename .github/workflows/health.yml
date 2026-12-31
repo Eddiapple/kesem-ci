@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      # 100 stores: 10 at a time, about 6 minutes (GitHub runs 20 jobs at once for the whole repository)
+      max-parallel: 10
       matrix:
         # The store environments. Called right after store A's update (wait = true): store A only.
         # Enable the live store once the environment exists (secrets URL, MCP_URL): add "store-a-live" to the list.

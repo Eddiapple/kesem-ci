@@ -1,0 +1,74 @@
+# A gate between two waves of fleet.yml (only fleet.yml calls it). It keeps the fleet's record, fleet.json on this
+# repository's branch "fleet-state" (neutral slots and commit ids only):
+#  1. settle the wave that just ran: each slot whose build passed (its health check included) keeps its new version;
+#     a failed or cancelled one goes back, in the record, to the version it had (its site was not changed, or the
+#     health check already put the version before it back)
+#  2. pin the next wave: its slots get their new version in the record BEFORE they build, so a data update that comes
+#     in during the wave builds the new version too
+# A wave with any failure turns this gate red, so the waves after it never start. The code that does it is
+# tools/fleet/state.mjs in the private code (fetched with the read-only key).
+name: Fleet gate
+on:
+  workflow_call:
+    inputs:
+      settle:
+        description: "the wave that just ran (JSON list of {slot, ref}), or []"
+        type: string
+        default: "[]"
+      settle_job:
+        description: "the job name of that wave in fleet.yml"
+        type: string
+        default: ""
+      pin:
+        description: "the next wave (JSON list of {slot, ref}), or []"
+        type: string
+        default: "[]"
+      rollback:
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          path: code
+          sparse-checkout: tools/fleet
+          persist-credentials: false
+      - name: The record and the gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SETTLE: ${{ inputs.settle }}
+          SETTLE_JOB: ${{ inputs.settle_job }}
+          PIN: ${{ inputs.pin }}
+          ROLLBACK: ${{ inputs.rollback && '--rollback' || '' }}
+          RUN: ${{ github.run_id }}
+        run: |
+          git config --global user.name "fleet"
+          git config --global user.email "fleet@users.noreply.github.com"
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          bad=0
+          for try in 1 2 3; do
+            rm -rf state && mkdir state && cd state && git init -q && git remote add origin "$REMOTE"
+            if git fetch -q --depth 1 origin fleet-state 2>/dev/null; then git checkout -q -B fleet-state FETCH_HEAD; else git checkout -q --orphan fleet-state; echo '{"slots":{}}' > fleet.json; fi
+            cd ..
+            bad=0
+            if [ "$SETTLE" != "[]" ]; then
+              gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" --jq '[.jobs[] | {name, conclusion}]' | jq -s 'add' > jobs.json
+              node code/tools/fleet/state.mjs settle --file state/fleet.json --legs "$SETTLE" --jobs jobs.json --prefix "$SETTLE_JOB" --run "$RUN" || bad=1
+            fi
+            if [ "$bad" = 0 ] && [ "$PIN" != "[]" ]; then node code/tools/fleet/state.mjs pin --file state/fleet.json --legs "$PIN" --run "$RUN" $ROLLBACK; fi
+            cd state && git add fleet.json
+            git diff --cached --quiet && { cd ..; break; }
+            git commit -qm "fleet: run $RUN" && git push -q origin fleet-state && { cd ..; break; }
+            cd .. && sleep $((try * 5))
+          done
+          if [ "$bad" = 1 ]; then echo "### The wave had a failure: the next waves do not start (the record keeps the versions that work)" >> "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          echo "### Recorded" >> "$GITHUB_STEP_SUMMARY"

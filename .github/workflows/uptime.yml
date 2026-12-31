@@ -1,0 +1,53 @@
+# Uptime of EVERY store's test site, every 15 minutes, in ONE cheap job (no build, about a minute for 100 sites):
+# the home page, the price service and the AI checkout of each site (tools/fleet/uptime.mjs in the private code,
+# fetched with the read-only key; the store list is the private registry). Every address is masked; the summary and
+# the attached uptime.json name neutral slots only.
+# ONE alert per incident: the run turns red (GitHub emails the owner) only when an incident starts or another slot
+# goes down; while the same slots stay down it stays green and says "still down"; the recovery is in the summary.
+# The memory between runs is a small neutral file kept in the actions cache.
+name: Uptime
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+jobs:
+  sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.PRIVATE_REPO }}
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          ref: main
+          sparse-checkout: |
+            tools/fleet
+            stores
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # the last round's memory (which slots were down): the newest saved one
+      - uses: actions/cache/restore@v4
+        with:
+          path: uptime-state.json
+          key: uptime-state-${{ github.run_id }}
+          restore-keys: uptime-state-
+      - name: Every site
+        run: node tools/fleet/uptime.mjs --state uptime-state.json --out uptime.json
+      - if: always() && hashFiles('uptime-state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: uptime-state.json
+          key: uptime-state-${{ github.run_id }}
+      - if: always() && hashFiles('uptime.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: uptime
+          path: uptime.json
+          retention-days: 7
