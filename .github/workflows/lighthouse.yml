@@ -29,7 +29,7 @@ jobs:
           # only our own sites (a test site, its previews, the live site): the project names are secrets, not written here
           [ -n "$TEST_PROJECTS" ] && [ -n "$LIVE_PROJECT" ] || { echo "The site list is missing"; exit 1; }
           echo "$SITE" | grep -Eq "^https://((${TEST_PROJECTS})(--[a-z0-9-]+)?|${LIVE_PROJECT})[.]web[.]app\$" || { [ -n "$LIVE_URL" ] && [ "$SITE" = "$LIVE_URL" ]; } || { echo "Only the store's own sites"; exit 1; }
-          npm i -g lighthouse@12 >/dev/null 2>&1
+          npm i -g lighthouse@12.8.2 >/dev/null 2>&1
           echo "| Page | Speed | Accessibility | Best practices | SEO | LCP | TBT | CLS |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           for page in "/he/" "/he/c/dogs/food/" "/he/p/demo-advance-maxi-adult-chicken-rice-14kg/" "/he/search/?q=dog"; do

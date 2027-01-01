@@ -1,6 +1,9 @@
 # The OLD entry point of store B (store-b.yml), kept only so older callers still work (an older copy of tools/ci.mjs,
 # a store server that was uploaded before the rename). It runs store-b.yml and nothing else. Remove it once every
 # caller uses store-b.yml.
+# WHEN (reliability #92): the callers left are the store servers uploaded before the rename (notify rebuild.js now calls
+# the new file) and old copies of tools/ci.mjs. Last call seen: 30.12.2026 (gh run list -R Eddiapple/kesem-ci --workflow <this file>).
+# Remove it 14 days after each store's functions were uploaded again AND no run of this file in those 14 days.
 name: Store B (old entry)
 on:
   workflow_dispatch:

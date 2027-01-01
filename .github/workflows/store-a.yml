@@ -278,6 +278,8 @@ jobs:
           fi
           (cd mcp && npm ci && npm test && npm run test:db && npm run test:checkout && npm run test:live && npm run test:privacy --if-present && npm run test:admin && npm run test:oauth --if-present && npm run test:advisor --if-present) >>"$L" 2>&1
           (cd notify && npm ci && npm test && npm run test:db && npm run test:newsletter --if-present && npm run test:cancel --if-present && npm run test:rebuild --if-present && npm run test:loops --if-present) >>"$L" 2>&1
+          # the site code lint, as a ratchet: old errors written down, no new ones (reliability #93, tools/guard/web-lint.mjs)
+          [ ! -f tools/guard/web-lint.mjs ] || ( (cd web && npm ci --no-audit --no-fund) && node tools/guard/web-lint.mjs ) >>"$L" 2>&1
           echo "all tests passed"
       - name: Encrypted log (failure only)
         if: failure()
