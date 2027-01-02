@@ -277,7 +277,8 @@ jobs:
       settle_job: rest2
     secrets: inherit
 
-  # a public repository's timed runs stop after 60 quiet days — this keeps the fleet's own on
+  # a public repository's timed runs stop after 60 quiet days — this keeps EVERY timed job on (reliability #39). The same
+  # list is in store-a.yml: two carriers, so one stopped or broken job cannot stop the others (the registry check enforces it)
   keepalive:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
@@ -288,4 +289,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for w in fleet.yml uptime.yml keeper.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$w/enable" >/dev/null 2>&1 || true; done
+          for w in fleet.yml health.yml keeper.yml live.yml store-a.yml store-b.yml uptime.yml; do gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$w/enable" >/dev/null 2>&1 || true; done
